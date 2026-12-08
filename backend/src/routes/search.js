@@ -8,8 +8,7 @@ const router = express.Router();
 // Main search endpoint - triggers AI-powered job search
 router.post('/jobs', async (req, res) => {
   try {
-    const userId = req.headers['x-user-id'];
-    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+    const userId = req.userId;
 
     const { roles, location, filters = {} } = req.body;
 
@@ -17,38 +16,41 @@ router.post('/jobs', async (req, res) => {
       return res.status(400).json({ error: 'At least one role is required' });
     }
 
-    // Get user profile and parsed resume
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('course_name, department_name, college_name, cgpa, resume_parsed, ai_preferences')
-      .eq('id', userId)
-      .single();
+    // Get user profile, parsed resume, and preferences
+    const [{ data: profile }, { data: prefs }] = await Promise.all([
+      supabase
+        .from('profiles')
+        .select('full_name, course_name, department_name, college_name, graduation_year, graduation_status, cgpa, experience_level, skills, certifications, projects, soft_skills, languages, resume_parsed, ai_preferences, api_keys')
+        .eq('id', userId)
+        .single(),
+      supabase
+        .from('search_preferences')
+        .select('*')
+        .eq('user_id', userId)
+        .single()
+    ]);
 
     if (!profile) {
       return res.status(400).json({ error: 'Profile not found. Please complete your profile first.' });
     }
 
-    // Get API keys
-    const { data: profileFull } = await supabase
-      .from('profiles')
-      .select('api_keys')
-      .eq('id', userId)
-      .single();
-
-    const keys = profileFull?.api_keys || {};
-    if (!keys.gemini && !keys.groq) {
-      return res.status(400).json({ 
-        error: 'Please add at least one AI API key (Gemini or Groq) before searching.' 
+    const keys = profile.api_keys || {};
+    const geminiKey = keys.gemini || process.env.GEMINI_API_KEY;
+    const groqKey = keys.groq || process.env.GROQ_API_KEY;
+    if (!geminiKey && !groqKey) {
+      return res.status(500).json({ 
+        error: 'Server AI API keys are not configured.' 
       });
     }
 
     // Set API keys on AI service
-    aiService.setKeys(keys.gemini, keys.groq);
+    aiService.setKeys(geminiKey, groqKey);
 
     // Collect all jobs across selected roles
     const allJobs = [];
+    const effectiveLocation = location || prefs?.preferred_locations?.[0] || 'India';
     const searchPromises = roles.map(async (role) => {
-      const results = await jobSearchEngine.unifiedSearch(role, location || 'India', filters);
+      const results = await jobSearchEngine.unifiedSearch(role, effectiveLocation, filters);
       return results.map(j => ({ ...j, role_searched: role }));
     });
 
@@ -67,8 +69,9 @@ router.post('/jobs', async (req, res) => {
     const topJobs = allJobs.slice(0, 25);
     const rankings = await aiService.rankJobs(
       topJobs, 
-      { full_name: profile.course_name, course_name: profile.course_name, department_name: profile.department_name, cgpa: profile.cgpa },
-      profile.resume_parsed || {}
+      profile,
+      profile.resume_parsed || {},
+      prefs || {}
     );
 
     // Merge rankings with jobs
@@ -88,7 +91,14 @@ router.post('/jobs', async (req, res) => {
       match_reason: 'Found via search'
     }));
 
-    const finalJobs = [...rankedJobs, ...remainingJobs];
+    const finalJobs = [...rankedJobs, ...remainingJobs].sort((a, b) => {
+      if (a.closing_date && b.closing_date) {
+        const diff = new Date(a.closing_date) - new Date(b.closing_date);
+        if (diff !== 0) return diff;
+      } else if (a.closing_date) return -1;
+      else if (b.closing_date) return 1;
+      return (b.match_score || 0) - (a.match_score || 0);
+    });
 
     // Save to database
     const jobsToInsert = finalJobs.map(job => ({
@@ -145,29 +155,38 @@ router.post('/jobs', async (req, res) => {
 // Get role suggestions based on profile
 router.get('/suggestions/roles', async (req, res) => {
   try {
-    const userId = req.headers['x-user-id'];
-    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+    const userId = req.userId;
 
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('course_name, department_name, college_name, cgpa, resume_parsed, api_keys')
-      .eq('id', userId)
-      .single();
+    const [{ data: profile }, { data: prefs }] = await Promise.all([
+      supabase
+        .from('profiles')
+        .select('full_name, course_name, department_name, college_name, graduation_year, graduation_status, cgpa, experience_level, skills, certifications, projects, soft_skills, languages, resume_parsed, api_keys')
+        .eq('id', userId)
+        .single(),
+      supabase
+        .from('search_preferences')
+        .select('*')
+        .eq('user_id', userId)
+        .single()
+    ]);
 
     if (!profile) {
       return res.status(400).json({ error: 'Profile not found' });
     }
 
     const keys = profile.api_keys || {};
-    if (!keys.gemini && !keys.groq) {
-      return res.status(400).json({ error: 'Please add an AI API key first' });
+    const geminiKey = keys.gemini || process.env.GEMINI_API_KEY;
+    const groqKey = keys.groq || process.env.GROQ_API_KEY;
+    if (!geminiKey && !groqKey) {
+      return res.status(500).json({ error: 'Server AI API keys are not configured.' });
     }
 
-    aiService.setKeys(keys.gemini, keys.groq);
+    aiService.setKeys(geminiKey, groqKey);
 
     const roles = await aiService.suggestRoles(
       profile.resume_parsed || {},
-      { full_name: 'User', course_name: profile.course_name, department_name: profile.department_name, cgpa: profile.cgpa }
+      profile,
+      prefs || {}
     );
 
     res.json({ roles: Array.isArray(roles) ? roles : [] });
@@ -179,11 +198,10 @@ router.get('/suggestions/roles', async (req, res) => {
 // Save search preferences
 router.post('/preferences', async (req, res) => {
   try {
-    const userId = req.headers['x-user-id'];
-    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+    const userId = req.userId;
 
     const { min_salary, max_salary, preferred_locations, preferred_roles, 
-            exclude_keywords, job_types, modes, custom_instructions } = req.body;
+            exclude_keywords, job_types, modes, preferred_industries, joining_availability, custom_instructions } = req.body;
 
     const { error } = await supabase
       .from('search_preferences')
@@ -196,6 +214,8 @@ router.post('/preferences', async (req, res) => {
         exclude_keywords: exclude_keywords || [],
         job_types: job_types || [],
         modes: modes || [],
+        preferred_industries: preferred_industries || [],
+        joining_availability: joining_availability || 'Immediate',
         custom_instructions,
         updated_at: new Date().toISOString()
       }, { onConflict: 'user_id' });
@@ -210,8 +230,7 @@ router.post('/preferences', async (req, res) => {
 // Get search preferences
 router.get('/preferences', async (req, res) => {
   try {
-    const userId = req.headers['x-user-id'];
-    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+    const userId = req.userId;
 
     const { data } = await supabase
       .from('search_preferences')

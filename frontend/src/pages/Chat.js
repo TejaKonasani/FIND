@@ -44,7 +44,7 @@ export default function Chat() {
   };
 
   const clearHistory = async () => {
-    if (!confirm('Clear all chat history?')) return;
+    if (!window.confirm('Clear all chat history?')) return;
     try {
       await api.delete('/chat/history');
       setMessages([]);

@@ -22,28 +22,37 @@ router.post('/', async (req, res) => {
 
     console.log(`[Daily Search] Running for user ${userId} at ${new Date().toISOString()}`);
 
-    // Get user profile
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('course_name, department_name, resume_parsed, ai_preferences, api_keys, preferred_roles, preferred_locations')
-      .eq('id', userId)
-      .single();
+    // Get user profile & preferences
+    const [{ data: profile }, { data: prefs }] = await Promise.all([
+      supabase
+        .from('profiles')
+        .select('full_name, course_name, department_name, college_name, graduation_year, graduation_status, cgpa, experience_level, skills, certifications, projects, resume_parsed, ai_preferences, api_keys')
+        .eq('id', userId)
+        .single(),
+      supabase
+        .from('search_preferences')
+        .select('*')
+        .eq('user_id', userId)
+        .single()
+    ]);
 
     if (!profile) {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    // Set API keys
+    // Set API keys (user keys or server-side env keys)
     const keys = profile.api_keys || {};
-    aiService.setKeys(keys.gemini, keys.groq);
+    const geminiKey = keys.gemini || process.env.GEMINI_API_KEY;
+    const groqKey = keys.groq || process.env.GROQ_API_KEY;
+    aiService.setKeys(geminiKey, groqKey);
 
-    if (!keys.gemini && !keys.groq) {
+    if (!geminiKey && !groqKey) {
       console.log('[Daily Search] No API keys found, skipping');
       return res.json({ skipped: true, reason: 'No API keys' });
     }
 
     // Determine roles to search
-    let roles = profile.preferred_roles || [];
+    let roles = prefs?.preferred_roles || [];
     if (roles.length === 0 && profile.resume_parsed?.suggestedRoles) {
       roles = profile.resume_parsed.suggestedRoles.slice(0, 5);
     }
@@ -57,7 +66,7 @@ router.post('/', async (req, res) => {
       ];
     }
 
-    const location = (profile.preferred_locations && profile.preferred_locations[0]) || 'India';
+    const location = (prefs?.preferred_locations && prefs.preferred_locations[0]) || 'India';
 
     // Run search
     const allJobs = [];
@@ -74,10 +83,11 @@ router.post('/', async (req, res) => {
       return res.json({ jobs: 0, message: 'No new jobs found' });
     }
 
-    // Deduplicate by URL against existing jobs
+    // Deduplicate by URL against existing jobs for this user
     const { data: existing } = await supabase
       .from('jobs')
-      .select('apply_url');
+      .select('apply_url')
+      .eq('user_id', userId);
     const existingUrls = new Set((existing || []).map(j => j.apply_url));
 
     const newJobs = allJobs.filter(j => !existingUrls.has(j.apply_url));
@@ -86,26 +96,32 @@ router.post('/', async (req, res) => {
       return res.json({ jobs: 0, message: 'No new jobs (all already saved)' });
     }
 
-    // Save new jobs
-    const jobsToInsert = newJobs.slice(0, 30).map(job => ({
-      user_id: userId,
-      job_title: job.job_title,
-      company_name: job.company_name,
-      location: job.location,
-      mode: job.mode,
-      job_type: job.job_type,
-      salary: job.salary,
-      posted_date: job.posted_date,
-      apply_url: job.apply_url,
-      source: job.source,
-      description: job.description,
-      requirements: job.requirements,
-      tags: job.tags || [],
-      match_score: 60,
-      match_reason: 'Found via daily search',
-      is_new: true,
-      expires_at: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString()
-    }));
+    // Rank top 20 new jobs with AI using latest user profile & preferences
+    const candidates = newJobs.slice(0, 20);
+    const rankings = await aiService.rankJobs(candidates, profile, profile.resume_parsed || {}, prefs || {});
+
+    const jobsToInsert = candidates.map((job, idx) => {
+      const rank = Array.isArray(rankings) ? rankings[idx] : null;
+      return {
+        user_id: userId,
+        job_title: job.job_title,
+        company_name: job.company_name,
+        location: job.location,
+        mode: job.mode,
+        job_type: job.job_type,
+        salary: job.salary,
+        posted_date: job.posted_date,
+        apply_url: job.apply_url,
+        source: job.source,
+        description: job.description,
+        requirements: job.requirements,
+        tags: job.tags || [],
+        match_score: rank?.match_score || 60,
+        match_reason: rank?.match_reason || 'Matched via daily search',
+        is_new: true,
+        expires_at: new Date(Date.now() + 3 * 24 * 60 * 60 * 1000).toISOString()
+      };
+    });
 
     const { error } = await supabase.from('jobs').insert(jobsToInsert);
     if (error) console.error('Insert error:', error.message);
@@ -118,14 +134,14 @@ router.post('/', async (req, res) => {
       is_read: false
     });
 
-    // Cleanup old non-watchlisted jobs (older than 7 days)
-    const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+    // Cleanup old non-watchlisted jobs (older than 3 days)
+    const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
     await supabase
       .from('jobs')
       .delete()
       .eq('user_id', userId)
       .eq('is_watchlisted', false)
-      .lt('created_at', sevenDaysAgo);
+      .lt('created_at', threeDaysAgo);
 
     console.log(`[Daily Search] Completed. Found ${newJobs.length} new jobs.`);
 

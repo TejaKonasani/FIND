@@ -1,12 +1,14 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../App';
-import { Sparkles, ArrowRight, Lock, Mail } from 'lucide-react';
+import { Sparkles, ArrowRight, Lock, Mail, User } from 'lucide-react';
 
 export default function Login() {
   const [isSignUp, setIsSignUp] = useState(false);
+  const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
@@ -21,9 +23,22 @@ export default function Login() {
 
     try {
       if (isSignUp) {
-        await signUp(email, password);
-        setSuccess('Account created! Please check your email to verify, then log in.');
-        setIsSignUp(false);
+        if (!fullName.trim()) {
+          throw new Error('Please enter your full name');
+        }
+        if (password.length < 6) {
+          throw new Error('Password must be at least 6 characters');
+        }
+        if (password !== confirmPassword) {
+          throw new Error('Passwords do not match');
+        }
+        const res = await signUp(email, password, fullName.trim());
+        if (res?.session) {
+          navigate('/onboarding');
+        } else {
+          setSuccess('Account created! Please sign in (or turn off Confirm Email in Supabase Auth settings for instant login).');
+          setIsSignUp(false);
+        }
       } else {
         await signIn(email, password);
         navigate('/');
@@ -72,15 +87,31 @@ export default function Login() {
             marginBottom: '8px'
           }}>FIND</h1>
           <p style={{ color: '#64748b', fontSize: '15px' }}>
-            Your AI-powered career companion
+            {isSignUp ? 'Create your career profile in 2 minutes' : 'Your AI-powered career companion'}
           </p>
         </div>
 
         {/* Form */}
         <form onSubmit={handleSubmit}>
+          {isSignUp && (
+            <div style={{ marginBottom: '20px' }}>
+              <label className="label" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <User size={14} /> Full Name
+              </label>
+              <input
+                type="text"
+                className="input"
+                placeholder="e.g. Teja Konasani"
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                required
+              />
+            </div>
+          )}
+
           <div style={{ marginBottom: '20px' }}>
             <label className="label" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Mail size={14} /> Email
+              <Mail size={14} /> Email ID
             </label>
             <input
               type="email"
@@ -92,7 +123,7 @@ export default function Login() {
             />
           </div>
 
-          <div style={{ marginBottom: '24px' }}>
+          <div style={{ marginBottom: '20px' }}>
             <label className="label" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
               <Lock size={14} /> Password
             </label>
@@ -105,6 +136,22 @@ export default function Login() {
               required
             />
           </div>
+
+          {isSignUp && (
+            <div style={{ marginBottom: '24px' }}>
+              <label className="label" style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <Lock size={14} /> Confirm Password
+              </label>
+              <input
+                type="password"
+                className="input"
+                placeholder="••••••••"
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                required
+              />
+            </div>
+          )}
 
           {error && (
             <div style={{
@@ -149,6 +196,7 @@ export default function Login() {
           <p style={{ color: '#64748b', fontSize: '14px' }}>
             {isSignUp ? 'Already have an account?' : "Don't have an account?"}
             <button
+              type="button"
               onClick={() => { setIsSignUp(!isSignUp); setError(''); setSuccess(''); }}
               style={{
                 background: 'none',
@@ -179,7 +227,7 @@ export default function Login() {
           </p>
           <p style={{ fontSize: '13px', color: '#475569' }}>
             Email: find@gmail.com<br />
-            Password: Find
+            Password: Find@123
           </p>
         </div>
       </div>

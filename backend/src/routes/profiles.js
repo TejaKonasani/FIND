@@ -11,8 +11,7 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 
 // Get user profile
 router.get('/me', async (req, res) => {
   try {
-    const userId = req.headers['x-user-id'];
-    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+    const userId = req.userId;
 
     const { data, error } = await supabase
       .from('profiles')
@@ -33,8 +32,7 @@ router.get('/me', async (req, res) => {
 // Update profile
 router.put('/me', async (req, res) => {
   try {
-    const userId = req.headers['x-user-id'];
-    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+    const userId = req.userId;
 
     const { api_keys, ...updateData } = req.body;
     updateData.updated_at = new Date().toISOString();
@@ -58,8 +56,7 @@ router.put('/me', async (req, res) => {
 // Upload and parse resume
 router.post('/resume', upload.single('resume'), async (req, res) => {
   try {
-    const userId = req.headers['x-user-id'];
-    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+    const userId = req.userId;
     if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
 
     let text = '';
@@ -81,22 +78,28 @@ router.post('/resume', upload.single('resume'), async (req, res) => {
       return res.status(400).json({ error: 'Could not extract enough text from the resume' });
     }
 
-    // Get user context for better parsing
+    // Get user context and API keys for parsing
     const { data: profile } = await supabase
       .from('profiles')
-      .select('course_name, department_name, college_name, cgpa')
+      .select('course_name, department_name, college_name, cgpa, api_keys')
       .eq('id', userId)
       .single();
 
-    // Parse resume with AI
-    const parsed = await aiService.parseResume(text, profile || {});
+    const keys = profile?.api_keys || {};
+    const geminiKey = keys.gemini || process.env.GEMINI_API_KEY;
+    const groqKey = keys.groq || process.env.GROQ_API_KEY;
+    let parsed = {};
+    if (geminiKey || groqKey) {
+      aiService.setKeys(geminiKey, groqKey);
+      parsed = await aiService.parseResume(text, profile || {});
+    }
 
     // Save to profile
     const { data, error } = await supabase
       .from('profiles')
       .update({
         resume_text: text,
-        resume_parsed: parsed,
+        ...(Object.keys(parsed).length > 0 ? { resume_parsed: parsed } : {}),
         updated_at: new Date().toISOString()
       })
       .eq('id', userId)
@@ -108,6 +111,7 @@ router.post('/resume', upload.single('resume'), async (req, res) => {
     res.json({ 
       success: true, 
       parsed,
+      aiParsed: Object.keys(parsed).length > 0,
       textLength: text.length 
     });
   } catch (err) {
@@ -118,8 +122,7 @@ router.post('/resume', upload.single('resume'), async (req, res) => {
 // Update API keys
 router.post('/api-keys', async (req, res) => {
   try {
-    const userId = req.headers['x-user-id'];
-    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+    const userId = req.userId;
 
     const { gemini_key, groq_key } = req.body;
     if (!gemini_key && !groq_key) {
@@ -158,8 +161,7 @@ router.post('/api-keys', async (req, res) => {
 // Get API key status
 router.get('/api-keys/status', async (req, res) => {
   try {
-    const userId = req.headers['x-user-id'];
-    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+    const userId = req.userId;
 
     const { data } = await supabase
       .from('profiles')

@@ -1,4 +1,4 @@
-import React, { createContext, useState, useEffect, useContext } from 'react';
+import React, { createContext, useState, useEffect, useContext, useMemo, useCallback } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { createClient } from '@supabase/supabase-js';
 import Login from './pages/Login';
@@ -8,6 +8,7 @@ import Profile from './pages/Profile';
 import Watchlist from './pages/Watchlist';
 import ResumeView from './pages/ResumeView';
 import Chat from './pages/Chat';
+import JobDetail from './pages/JobDetail';
 
 // Supabase client
 export const supabase = createClient(
@@ -20,30 +21,37 @@ export const AuthContext = createContext(null);
 export const useAuth = () => useContext(AuthContext);
 
 export const useApi = () => {
-  const { user } = useAuth();
   const baseURL = process.env.REACT_APP_BACKEND_URL || 'http://localhost:5000';
 
-  const request = async (method, path, data = null) => {
-    const headers = { 'Content-Type': 'application/json' };
-    if (user) headers['x-user-id'] = user.id;
+  const request = useCallback(async (method, path, data = null) => {
+    const { data: { session } } = await supabase.auth.getSession();
+    const isFormData = data instanceof FormData;
+    const headers = {};
+
+    if (!isFormData) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (session?.access_token) {
+      headers['Authorization'] = `Bearer ${session.access_token}`;
+    }
 
     const res = await fetch(`${baseURL}/api${path}`, {
       method,
       headers,
-      body: data ? JSON.stringify(data) : null
+      body: data ? (isFormData ? data : JSON.stringify(data)) : null
     });
 
     const json = await res.json();
     if (!res.ok) throw new Error(json.error || 'Request failed');
     return json;
-  };
+  }, [baseURL]);
 
-  return {
+  return useMemo(() => ({
     get: (path) => request('GET', path),
     post: (path, data) => request('POST', path, data),
     put: (path, data) => request('PUT', path, data),
     delete: (path) => request('DELETE', path)
-  };
+  }), [request]);
 };
 
 function AuthProvider({ children }) {
@@ -71,12 +79,12 @@ function AuthProvider({ children }) {
     return data;
   };
 
-  const signUp = async (email, password) => {
+  const signUp = async (email, password, fullName = '') => {
     const { data, error } = await supabase.auth.signUp({
       email,
       password,
       options: {
-        emailRedirectTo: `${window.location.origin}/auth/callback`
+        data: { full_name: fullName }
       }
     });
     if (error) throw error;
@@ -136,6 +144,11 @@ function App() {
           <Route path="/chat" element={
             <PrivateRoute>
               <Chat />
+            </PrivateRoute>
+          } />
+          <Route path="/jobs/:id" element={
+            <PrivateRoute>
+              <JobDetail />
             </PrivateRoute>
           } />
           <Route path="*" element={<Navigate to="/" />} />

@@ -21,16 +21,19 @@ class JobSearchEngine {
 
   // Search jobs using Google Custom Search API
   async googleSearch(query, numResults = 10) {
-    if (!this.googleSearchApiKey || !this.googleSearchCx) {
+    const apiKey = process.env.GOOGLE_SEARCH_API_KEY || this.googleSearchApiKey;
+    const cx = process.env.GOOGLE_SEARCH_CX || this.googleSearchCx;
+
+    if (!apiKey || !cx) {
       console.warn('Google Search API not configured, using curated board search only');
-      return this.searchCuratedBoards(query, numResults);
+      return this.searchCuratedBoards(query, 'India', numResults);
     }
 
     try {
       const url = 'https://www.googleapis.com/customsearch/v1';
       const params = {
-        key: this.googleSearchApiKey,
-        cx: this.googleSearchCx,
+        key: apiKey,
+        cx,
         q: query,
         num: Math.min(numResults, 10),
         dateRestrict: 'w2' // Last 2 weeks
@@ -45,7 +48,7 @@ class JobSearchEngine {
       }));
     } catch (err) {
       console.error('Google Search failed:', err.message);
-      return this.searchCuratedBoards(query, numResults);
+      return this.searchCuratedBoards(query, 'India', numResults);
     }
   }
 
@@ -93,24 +96,107 @@ class JobSearchEngine {
     return queries;
   }
 
+  // Search free public JSON job APIs (Remotive, Arbeitnow, Jobicy)
+  async searchPublicJobAPIs(role, location = 'India') {
+    const results = [];
+    const roleLower = role.toLowerCase();
+    const keywords = roleLower.split(/\s+/).filter(w => w.length > 2 && !['intern', 'internship', 'junior', 'fresher'].includes(w));
+
+    // 1. Remotive public API
+    try {
+      const remotiveRes = await axios.get('https://remotive.com/api/remote-jobs', {
+        params: { search: keywords.slice(0, 2).join(' ') || role, limit: 15 },
+        timeout: 10000
+      });
+      const jobs = remotiveRes.data?.jobs || [];
+      jobs.forEach(j => {
+        results.push({
+          job_title: j.title,
+          company_name: j.company_name || 'Company',
+          location: j.candidate_required_location || 'Remote',
+          mode: 'remote',
+          job_type: this.detectJobType(j.title, j.job_type || ''),
+          salary: j.salary || null,
+          posted_date: j.publication_date ? j.publication_date.split('T')[0] : null,
+          closing_date: null,
+          apply_url: j.url,
+          source: 'Remotive',
+          description: this.stripHtml(j.description || '').substring(0, 1500),
+          requirements: null,
+          tags: (j.tags || []).slice(0, 8)
+        });
+      });
+    } catch (err) {
+      console.log('Remotive API skipped:', err.message);
+    }
+
+    // 2. Arbeitnow public API
+    try {
+      const arbRes = await axios.get('https://www.arbeitnow.com/api/job-board-api', { timeout: 10000 });
+      const jobs = arbRes.data?.data || [];
+      const matched = jobs.filter(j => {
+        const hay = `${j.title} ${(j.tags || []).join(' ')} ${j.description || ''}`.toLowerCase();
+        return keywords.length === 0 || keywords.some(k => hay.includes(k));
+      });
+      matched.slice(0, 10).forEach(j => {
+        results.push({
+          job_title: j.title,
+          company_name: j.company_name || 'Company',
+          location: j.location || (j.remote ? 'Remote' : location),
+          mode: j.remote ? 'remote' : 'offline',
+          job_type: this.detectJobType(j.title, (j.job_types || []).join(' ')),
+          salary: null,
+          posted_date: j.created_at ? new Date(j.created_at * 1000).toISOString().split('T')[0] : null,
+          closing_date: null,
+          apply_url: j.url,
+          source: 'Arbeitnow',
+          description: this.stripHtml(j.description || '').substring(0, 1500),
+          requirements: null,
+          tags: (j.tags || []).slice(0, 8)
+        });
+      });
+    } catch (err) {
+      console.log('Arbeitnow API skipped:', err.message);
+    }
+
+    return results;
+  }
+
+  stripHtml(html) {
+    return (html || '')
+      .replace(/<script[\s\S]*?<\/script>/gi, '')
+      .replace(/<style[\s\S]*?<\/style>/gi, '')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
   // Extract job listings from HTML (simplified parser)
   extractJobsFromHTML(html, sourceName) {
     const jobs = [];
-    // Simple regex-based extraction for common patterns
-    const jobPattern = /<a[^>]*href=["']([^"']*)["'][^>]*>([^<]*(?:internship|job|hiring)[^<]*)<\/a>/gi;
+    const jobPattern = /<a[^>]*href=["']([^"']*)["'][^>]*>([^<]*(?:internship|job|hiring|developer|engineer|analyst|intern)[^<]*)<\/a>/gi;
     let match;
     let count = 0;
 
-    while ((match = jobPattern.exec(html)) && count < 5) {
+    while ((match = jobPattern.exec(html)) && count < 8) {
       let url = match[1];
+      const title = match[2].trim();
+      // Skip navigation/menu links
+      if (!url || url.startsWith('#') || url.includes('utm_source=is_menu_dropdown') || title.length < 6) {
+        continue;
+      }
+      if (sourceName === 'Internshala' && !url.includes('/internship/detail/') && !url.includes('/job/detail/')) {
+        continue;
+      }
       if (url.startsWith('/')) {
-        const domain = new URL(sourceName === 'Internshala' ? 'https://internshala.com' : 
-                               sourceName === 'Naukri' ? 'https://www.naukri.com' : 'https://www.google.com').origin;
+        const domain = sourceName === 'Internshala' ? 'https://internshala.com' :
+                       sourceName === 'Naukri' ? 'https://www.naukri.com' :
+                       sourceName === 'Unstop' ? 'https://unstop.com' : 'https://www.google.com';
         url = domain + url;
       }
       jobs.push({
-        title: match[2].trim().substring(0, 150),
-        url: url,
+        title: title.substring(0, 150),
+        url,
         source: sourceName,
         description: `Found on ${sourceName}`
       });
@@ -123,42 +209,43 @@ class JobSearchEngine {
   // Unified search across all sources
   async unifiedSearch(role, location, filters = {}) {
     const allResults = [];
-    
-    // 1. Google Search for broad coverage
+
+    // 1. Public JSON Job APIs (clean, structured, reliable)
+    const publicResults = await this.searchPublicJobAPIs(role, location);
+
+    // 2. Google Search (if enabled)
     const googleQuery = filters.jobType === 'internship'
       ? `${role} internship ${location} 2026 hiring`
       : `${role} job ${location} 2026 fresher hiring`;
-    
-    const googleResults = await this.googleSearch(googleQuery, 15);
-    allResults.push(...googleResults);
+    const googleResults = await this.googleSearch(googleQuery, 10);
 
-    // 2. Direct job board searches
-    const boardResults = await this.searchCuratedBoards(role, location, 20);
-    allResults.push(...boardResults);
+    // 3. Enrich HTML/Google results
+    const rawWeb = [...googleResults].filter(j => j.url && !j.url.includes('utm_source=is_menu_dropdown'));
+    const enrichedWeb = await Promise.all(
+      rawWeb.slice(0, 10).map(job => this.enrichJob(job))
+    );
 
-    // 3. Deduplicate by URL
+    allResults.push(...publicResults, ...enrichedWeb.filter(Boolean));
+
+    // 4. Deduplicate by apply_url
     const seen = new Set();
     const unique = allResults.filter(job => {
-      if (seen.has(job.url)) return false;
-      seen.add(job.url);
+      if (!job.apply_url || seen.has(job.apply_url)) return false;
+      seen.add(job.apply_url);
       return true;
     });
 
-    // 4. Apply filters
+    // 5. Apply filters
     let filtered = unique;
     if (filters.minSalary) {
-      filtered = filtered.filter(j => {
-        const salaryText = (j.description || '').toLowerCase();
-        return salaryText.includes('₹') || salaryText.includes('rs') || salaryText.includes('lpa') || salaryText.includes('per month');
+      const hasSalaryMatch = filtered.filter(j => {
+        const salaryText = `${j.salary || ''} ${j.description || ''}`.toLowerCase();
+        return salaryText.includes('₹') || salaryText.includes('$') || salaryText.includes('rs') || salaryText.includes('lpa') || salaryText.includes('per month');
       });
+      if (hasSalaryMatch.length > 0) filtered = hasSalaryMatch;
     }
 
-    // 5. Enrich with details by fetching individual job pages (limited to top results)
-    const enriched = await Promise.all(
-      filtered.slice(0, 25).map(job => this.enrichJob(job))
-    );
-
-    return enriched.filter(j => j);
+    return filtered.slice(0, 25);
   }
 
   // Enrich a job listing with more details
@@ -245,7 +332,7 @@ class JobSearchEngine {
   extractSalary(html) {
     const patterns = [
       /₹\s*[\d.,]+\s*(?:L|lpa|LPA|per annum|per year)/i,
-      /₹\s*[\d.,]+\s*(?:per month|/month|pcm)/i,
+      /₹\s*[\d.,]+\s*(?:per month|\/month|pcm)/i,
       /Rs\.?\s*[\d.,]+\s*(?:L|lpa|LPA)?/i,
       /(\d+\.\d+)\s*lpa/i,
       /(\d+)-(\d+)\s*lpa/i
@@ -258,14 +345,15 @@ class JobSearchEngine {
   }
 
   extractDate(html) {
-    const patterns = [
-      /(\d{1,2})\s*(?:day|week)s?\s*ago/i,
-      /posted\s*(?:on|at)?\s*([A-Z][a-z]+ \d{1,2},? \d{4})/i,
-      /(\d{4}-\d{2}-\d{2})/
-    ];
-    for (const p of patterns) {
-      const m = html.match(p);
-      if (m) return m[1];
+    const isoMatch = html.match(/(\d{4}-\d{2}-\d{2})/);
+    if (isoMatch) {
+      const parsed = new Date(isoMatch[1]);
+      if (!Number.isNaN(parsed.getTime())) return isoMatch[1];
+    }
+    const textMatch = html.match(/posted\s*(?:on|at)?\s*([A-Z][a-z]+ \d{1,2},? \d{4})/i);
+    if (textMatch) {
+      const parsed = new Date(textMatch[1]);
+      if (!Number.isNaN(parsed.getTime())) return parsed.toISOString().split('T')[0];
     }
     return null;
   }

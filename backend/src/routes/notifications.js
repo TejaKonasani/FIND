@@ -6,8 +6,7 @@ const router = express.Router();
 // Get notifications
 router.get('/', async (req, res) => {
   try {
-    const userId = req.headers['x-user-id'];
-    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+    const userId = req.userId;
 
     const { limit = 20, unread_only = false } = req.query;
 
@@ -33,8 +32,7 @@ router.get('/', async (req, res) => {
 // Get unread count
 router.get('/unread-count', async (req, res) => {
   try {
-    const userId = req.headers['x-user-id'];
-    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+    const userId = req.userId;
 
     const { count, error } = await supabase
       .from('notifications')
@@ -52,8 +50,7 @@ router.get('/unread-count', async (req, res) => {
 // Mark notification as read
 router.post('/:id/read', async (req, res) => {
   try {
-    const userId = req.headers['x-user-id'];
-    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+    const userId = req.userId;
 
     const { error } = await supabase
       .from('notifications')
@@ -71,8 +68,7 @@ router.post('/:id/read', async (req, res) => {
 // Mark all as read
 router.post('/read-all', async (req, res) => {
   try {
-    const userId = req.headers['x-user-id'];
-    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+    const userId = req.userId;
 
     const { error } = await supabase
       .from('notifications')
@@ -90,8 +86,7 @@ router.post('/read-all', async (req, res) => {
 // Create notification (used by search/daily-check endpoints)
 router.post('/', async (req, res) => {
   try {
-    const userId = req.headers['x-user-id'];
-    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+    const userId = req.userId;
 
     const { title, message, job_id } = req.body;
     if (!title || !message) {

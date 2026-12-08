@@ -7,10 +7,9 @@ const router = express.Router();
 // Send a chat message to AI
 router.post('/message', async (req, res) => {
   try {
-    const userId = req.headers['x-user-id'];
-    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+    const userId = req.userId;
 
-    const { message } = req.body;
+    const { message, jobContext } = req.body;
     if (!message || !message.trim()) {
       return res.status(400).json({ error: 'Message is required' });
     }
@@ -18,7 +17,7 @@ router.post('/message', async (req, res) => {
     // Get user context
     const { data: profile } = await supabase
       .from('profiles')
-      .select('full_name, course_name, department_name, college_name, cgpa, resume_parsed, ai_preferences')
+      .select('full_name, course_name, department_name, college_name, graduation_year, graduation_status, cgpa, experience_level, skills, certifications, projects, soft_skills, languages, resume_parsed, ai_preferences')
       .eq('id', userId)
       .single();
 
@@ -30,11 +29,17 @@ router.post('/message', async (req, res) => {
 
     const context = {
       name: profile?.full_name,
-      education: `${profile?.course_name} - ${profile?.department_name}`,
+      education: `${profile?.course_name || ''} - ${profile?.department_name || ''} (${profile?.graduation_status || ''}, ${profile?.graduation_year || ''})`,
       college: profile?.college_name,
       cgpa: profile?.cgpa,
-      skills: profile?.resume_parsed?.skills || [],
-      preferences: prefs || {}
+      experienceLevel: profile?.experience_level,
+      skills: Array.from(new Set([...(profile?.skills || []), ...(profile?.resume_parsed?.skills || [])])),
+      certifications: profile?.certifications || [],
+      projects: profile?.projects || [],
+      softSkills: profile?.soft_skills || [],
+      languages: profile?.languages || [],
+      preferences: prefs || {},
+      ...(jobContext ? { currentJobBeingViewed: jobContext } : {})
     };
 
     // Get API keys
@@ -92,8 +97,7 @@ router.post('/message', async (req, res) => {
 // Get chat history
 router.get('/history', async (req, res) => {
   try {
-    const userId = req.headers['x-user-id'];
-    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+    const userId = req.userId;
 
     const { data } = await supabase
       .from('chat_history')
@@ -111,8 +115,7 @@ router.get('/history', async (req, res) => {
 // Clear chat history
 router.delete('/history', async (req, res) => {
   try {
-    const userId = req.headers['x-user-id'];
-    if (!userId) return res.status(401).json({ error: 'Unauthorized' });
+    const userId = req.userId;
 
     const { error } = await supabase
       .from('chat_history')

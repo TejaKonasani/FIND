@@ -7,14 +7,23 @@ CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 -- Users table (extends Supabase Auth)
 CREATE TABLE IF NOT EXISTS public.profiles (
   id UUID REFERENCES auth.users(id) ON DELETE CASCADE PRIMARY KEY,
-  full_name TEXT NOT NULL,
+  full_name TEXT NOT NULL DEFAULT '',
   email TEXT NOT NULL,
-  phone TEXT,
-  user_type TEXT NOT NULL CHECK (user_type IN ('engineering', 'doctor', 'law', 'other')),
+  user_type TEXT NOT NULL DEFAULT 'engineering',
   course_name TEXT,
   department_name TEXT,
   college_name TEXT,
+  graduation_year TEXT,
+  graduation_status TEXT DEFAULT 'Current Student',
+  gap_years TEXT DEFAULT 'None',
   cgpa TEXT,
+  headline TEXT,
+  experience_level TEXT DEFAULT 'Fresher (0 Years)',
+  skills TEXT[] DEFAULT '{}',
+  certifications TEXT[] DEFAULT '{}',
+  projects JSONB DEFAULT '[]',
+  soft_skills TEXT[] DEFAULT '{}',
+  languages TEXT[] DEFAULT '{}',
   resume_url TEXT,
   resume_text TEXT,
   resume_parsed JSONB DEFAULT '{}',
@@ -81,6 +90,8 @@ CREATE TABLE IF NOT EXISTS public.search_preferences (
   exclude_keywords TEXT[] DEFAULT '{}',
   job_types TEXT[] DEFAULT '{}',
   modes TEXT[] DEFAULT '{}',
+  preferred_industries TEXT[] DEFAULT '{}',
+  joining_availability TEXT DEFAULT 'Immediate',
   custom_instructions TEXT,
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
@@ -159,8 +170,14 @@ CREATE POLICY "Users can insert own chat history" ON public.chat_history
 CREATE OR REPLACE FUNCTION public.handle_new_user()
 RETURNS TRIGGER AS $$
 BEGIN
-  INSERT INTO public.profiles (id, full_name, email)
-  VALUES (NEW.id, NEW.raw_user_meta_data->>'full_name', NEW.email);
+  INSERT INTO public.profiles (id, full_name, email, user_type)
+  VALUES (
+    NEW.id,
+    COALESCE(NEW.raw_user_meta_data->>'full_name', ''),
+    NEW.email,
+    'engineering'
+  )
+  ON CONFLICT (id) DO NOTHING;
   RETURN NEW;
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER;
@@ -169,3 +186,9 @@ $$ LANGUAGE plpgsql SECURITY DEFINER;
 CREATE OR REPLACE TRIGGER on_auth_user_created
   AFTER INSERT ON auth.users
   FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();
+
+-- Ensure Supabase roles have required table permissions
+GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;
+GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO authenticated;

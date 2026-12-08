@@ -109,7 +109,16 @@ export default function Watchlist() {
                   </div>
                   <Heart size={24} color="#ef4444" fill="#ef4444" style={{ marginLeft: '12px' }} />
                 </div>
-                <a href={job.apply_url} target="_blank" rel="noreferrer"
+                <a
+                  href={job.apply_url?.startsWith('http') ? job.apply_url : `https://${job.apply_url}`}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    const url = job.apply_url?.startsWith('http') ? job.apply_url : `https://${job.apply_url}`;
+                    const win = window.open(url, '_blank', 'noopener,noreferrer');
+                    if (!win || win.closed || typeof win.closed === 'undefined') {
+                      window.location.assign(url);
+                    }
+                  }}
                   className="btn btn-primary" style={{ marginTop: '16px', width: '100%' }}>
                   <ExternalLink size={16} /> Apply Now
                 </a>

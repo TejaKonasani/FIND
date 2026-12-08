@@ -23,9 +23,16 @@ export default function Dashboard() {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedRoles, setSelectedRoles] = useState([]);
   const [allRoles, setAllRoles] = useState([]);
+  const [preferences, setPreferences] = useState(null);
+  const [autoSearched, setAutoSearched] = useState(false);
   const [filterTab, setFilterTab] = useState('all');
-  const [filterMode, setFilterMode] = useState('');
-  const [filterType, setFilterType] = useState('');
+  const [filterModes, setFilterModes] = useState([]);
+  const [filterTypes, setFilterTypes] = useState([]);
+  const [filterLocations, setFilterLocations] = useState([]);
+  const [filterMinScore, setFilterMinScore] = useState('');
+  const [filterPostedWithin, setFilterPostedWithin] = useState('');
+  const [filterHasSalary, setFilterHasSalary] = useState(false);
+  const [sortBy, setSortBy] = useState('deadline_match');
 
   // Greeting based on time
   const getGreeting = () => {
@@ -40,13 +47,22 @@ export default function Dashboard() {
   // Load data
   const loadProfile = useCallback(async () => {
     try {
-      const p = await api.get('/profiles/me');
+      const [p, prefData] = await Promise.all([
+        api.get('/profiles/me'),
+        api.get('/search/preferences').catch(() => ({}))
+      ]);
       setProfile(p);
+      setPreferences(prefData || {});
+      if (prefData?.preferred_roles?.length) {
+        setSelectedRoles(prefData.preferred_roles.slice(0, 3));
+      }
       if (p.full_name) {
-        // Load roles suggestions
         try {
           const { roles } = await api.get('/search/suggestions/roles');
           setAllRoles(roles);
+          if (!prefData?.preferred_roles?.length && roles?.length) {
+            setSelectedRoles(roles.slice(0, 2).map(r => r.role));
+          }
         } catch (e) { /* ignore */ }
       }
     } catch (e) { /* ignore */ }
@@ -54,13 +70,23 @@ export default function Dashboard() {
 
   const loadJobs = useCallback(async () => {
     try {
-      const params = new URLSearchParams({ filter: filterTab, search: searchQuery, limit: 50 });
-      if (filterMode) params.append('mode', filterMode);
-      if (filterType) params.append('jobType', filterType);
+      setLoading(true);
+      const params = new URLSearchParams({ filter: filterTab, search: searchQuery, sortBy, limit: 50 });
+      if (filterModes.length > 0) params.append('modes', filterModes.join(','));
+      if (filterTypes.length > 0) params.append('jobTypes', filterTypes.join(','));
+      if (filterLocations.length > 0) params.append('locations', filterLocations.join(','));
+      if (filterMinScore) params.append('minScore', filterMinScore);
+      if (filterPostedWithin) params.append('postedWithin', filterPostedWithin);
+      if (filterHasSalary) params.append('hasSalary', 'true');
       const { jobs: j } = await api.get(`/jobs?${params}`);
       setJobs(j);
-    } catch (e) { /* ignore */ }
-  }, [api, filterTab, searchQuery, filterMode, filterType]);
+      return j;
+    } catch (e) {
+      return [];
+    } finally {
+      setLoading(false);
+    }
+  }, [api, filterTab, searchQuery, filterModes, filterTypes, filterLocations, filterMinScore, filterPostedWithin, filterHasSalary, sortBy]);
 
   const loadNotifications = useCallback(async () => {
     try {
@@ -79,29 +105,77 @@ export default function Dashboard() {
     loadNotifications();
   }, [loadProfile, loadJobs, loadNotifications]);
 
-  // Search for jobs
-  const handleSearch = async () => {
-    if (selectedRoles.length === 0) {
-      alert('Please select at least one role to search');
+  // Auto-discover jobs once when user lands with 0 jobs and roles are ready
+  useEffect(() => {
+    if (!autoSearched && !loading && !searching && jobs.length === 0 && selectedRoles.length > 0 && filterTab === 'all' && !searchQuery) {
+      setAutoSearched(true);
+      setSearching(true);
+      api.post('/search/jobs', {
+        roles: selectedRoles.slice(0, 2),
+        location: preferences?.preferred_locations?.[0] || 'India',
+        filters: {}
+      }).then(({ jobs: newJobs }) => {
+        if (newJobs?.length) {
+          setJobs(newJobs);
+          loadNotifications();
+          loadJobs();
+          showToast(`Discovered ${newJobs.length} opportunities for you!`);
+        }
+      }).catch(() => {}).finally(() => setSearching(false));
+    }
+  }, [autoSearched, loading, searching, jobs.length, selectedRoles, filterTab, searchQuery, preferences, api, loadNotifications, loadJobs]);
+
+  // Non-AI search & filter on existing jobs
+  const handleSearch = () => {
+    loadJobs();
+  };
+
+  // AI-powered discovery for selected role chips
+  const handleDiscover = async () => {
+    const rolesToSearch = selectedRoles.length > 0
+      ? selectedRoles
+      : allRoles.slice(0, 2).map(r => (typeof r === 'string' ? r : r.role));
+
+    if (rolesToSearch.length === 0) {
+      alert('Please select at least one role chip above');
       return;
     }
     setSearching(true);
     try {
       const { jobs: newJobs } = await api.post('/search/jobs', {
-        roles: selectedRoles,
-        location: profile?.preferred_locations?.[0] || 'India',
-        filters: { minSalary: profile?.min_salary }
+        roles: rolesToSearch,
+        location: preferences?.preferred_locations?.[0] || 'India',
+        filters: {}
       });
       setJobs(prev => [...newJobs, ...prev]);
       loadNotifications();
       loadJobs();
-      showToast(`Found ${newJobs.length} new opportunities!`);
+      showToast(`Discovered ${newJobs.length} new opportunities!`);
     } catch (err) {
-      alert('Search failed: ' + err.message);
+      alert('Discovery failed: ' + err.message);
     } finally {
       setSearching(false);
     }
   };
+
+  const toggleFilterChip = (setter, value) => {
+    setter(prev => prev.includes(value) ? prev.filter(v => v !== value) : [...prev, value]);
+  };
+
+  const clearAllFilters = () => {
+    setSearchQuery('');
+    setFilterModes([]);
+    setFilterTypes([]);
+    setFilterLocations([]);
+    setFilterMinScore('');
+    setFilterPostedWithin('');
+    setFilterHasSalary(false);
+    setSortBy('deadline_match');
+  };
+
+  const activeFilterCount =
+    filterModes.length + filterTypes.length + filterLocations.length +
+    (filterMinScore ? 1 : 0) + (filterPostedWithin ? 1 : 0) + (filterHasSalary ? 1 : 0);
 
   // Toggle role selection
   const toggleRole = (role) => {
@@ -305,8 +379,13 @@ export default function Dashboard() {
               Discover Opportunities
             </h3>
 
-            {/* Role selection */}
-            <p className="label" style={{ marginBottom: '10px' }}>Select roles to search</p>
+            {/* Role selection (AI discovery) */}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
+              <p className="label" style={{ margin: 0 }}>AI-Suggested Roles (select to fetch fresh jobs)</p>
+              <button className="btn btn-secondary btn-sm" onClick={handleDiscover} disabled={searching}>
+                {searching ? 'Discovering...' : '✨ Discover Fresh Jobs'}
+              </button>
+            </div>
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '20px' }}>
               {allRoles.length > 0 ? (
                 allRoles.slice(0, 12).map((r, i) => {
@@ -323,61 +402,159 @@ export default function Dashboard() {
                 })
               ) : (
                 <p className="text-2" style={{ color: '#94a3b8' }}>
-                  Add your resume and API keys to get AI-suggested roles
+                  Complete your profile to get AI-suggested roles
                 </p>
               )}
             </div>
 
-            {/* Search bar */}
+            {/* Search bar (non-AI direct search & filter) */}
             <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
               <div className="search-bar" style={{ flex: 1, minWidth: '200px' }}>
                 <Search size={20} color="#94a3b8" />
                 <input
-                  placeholder="Search jobs, companies..."
+                  placeholder="Search by job title, company, or keyword..."
                   value={searchQuery}
                   onChange={e => setSearchQuery(e.target.value)}
                   onKeyDown={e => e.key === 'Enter' && handleSearch()}
                 />
               </div>
               <button className="btn btn-secondary" onClick={() => setShowFilters(!showFilters)}>
-                <Filter size={18} /> Filters
+                <Filter size={18} /> Filters {activeFilterCount > 0 ? `(${activeFilterCount})` : ''}
               </button>
-              <button className="btn btn-primary" onClick={handleSearch} disabled={searching}>
-                {searching ? (
-                  <div className="spinner" style={{ width: '20px', height: '20px' }} />
-                ) : (
-                  <>
-                    <Search size={18} /> Search
-                  </>
-                )}
+              <button className="btn btn-primary" onClick={handleSearch}>
+                <Search size={18} /> Search
               </button>
             </div>
 
-            {/* Filters dropdown */}
+            {/* Comprehensive Multi-Select & Single-Select Filters Panel */}
             {showFilters && (
               <div style={{
-                marginTop: '16px', padding: '16px', background: 'rgba(99, 102, 241, 0.04)',
-                borderRadius: '12px', display: 'flex', gap: '16px', flexWrap: 'wrap'
+                marginTop: '16px', padding: '20px', background: 'rgba(99, 102, 241, 0.04)',
+                borderRadius: '14px', display: 'flex', flexDirection: 'column', gap: '16px'
               }}>
-                <div>
-                  <label className="label" style={{ fontSize: '11px' }}>Mode</label>
-                  <select className="input" style={{ padding: '8px 12px', fontSize: '13px', width: '140px' }}
-                    value={filterMode} onChange={e => setFilterMode(e.target.value)}>
-                    <option value="">All Modes</option>
-                    <option value="remote">Remote</option>
-                    <option value="hybrid">Hybrid</option>
-                    <option value="offline">On-site</option>
-                  </select>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: '13px', fontWeight: 700, color: '#1e293b' }}>Filter Opportunities</span>
+                  {activeFilterCount > 0 && (
+                    <button type="button" className="btn-ghost" style={{ fontSize: '12px', color: '#6366f1' }} onClick={clearAllFilters}>
+                      Clear All
+                    </button>
+                  )}
                 </div>
+
+                {/* Multi-select: Work Mode */}
                 <div>
-                  <label className="label" style={{ fontSize: '11px' }}>Type</label>
-                  <select className="input" style={{ padding: '8px 12px', fontSize: '13px', width: '140px' }}
-                    value={filterType} onChange={e => setFilterType(e.target.value)}>
-                    <option value="">All Types</option>
-                    <option value="internship">Internship</option>
-                    <option value="full-time">Full-time</option>
-                    <option value="part-time">Part-time</option>
-                  </select>
+                  <label className="label" style={{ fontSize: '11px' }}>Work Mode (Multi-select)</label>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    {[
+                      { value: 'remote', label: 'Remote' },
+                      { value: 'hybrid', label: 'Hybrid' },
+                      { value: 'offline', label: 'On-site' }
+                    ].map(m => (
+                      <button key={m.value} type="button"
+                        className={`filter-chip ${filterModes.includes(m.value) ? 'active' : ''}`}
+                        onClick={() => toggleFilterChip(setFilterModes, m.value)}>
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Multi-select: Job Type */}
+                <div>
+                  <label className="label" style={{ fontSize: '11px' }}>Job Type (Multi-select)</label>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    {[
+                      { value: 'internship', label: 'Internship' },
+                      { value: 'full-time', label: 'Full-time' },
+                      { value: 'part-time', label: 'Part-time' },
+                      { value: 'contract', label: 'Contract' }
+                    ].map(t => (
+                      <button key={t.value} type="button"
+                        className={`filter-chip ${filterTypes.includes(t.value) ? 'active' : ''}`}
+                        onClick={() => toggleFilterChip(setFilterTypes, t.value)}>
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Multi-select: Location */}
+                <div>
+                  <label className="label" style={{ fontSize: '11px' }}>Location (Multi-select)</label>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    {['Remote', 'Hyderabad', 'Bengaluru', 'Pune', 'Chennai', 'Mumbai', 'Delhi', 'Worldwide'].map(loc => (
+                      <button key={loc} type="button"
+                        className={`filter-chip ${filterLocations.includes(loc) ? 'active' : ''}`}
+                        onClick={() => toggleFilterChip(setFilterLocations, loc)}>
+                        {loc}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', gap: '24px', flexWrap: 'wrap' }}>
+                  {/* Single-select: Match Score */}
+                  <div>
+                    <label className="label" style={{ fontSize: '11px' }}>Match Score (Single-select)</label>
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                      {[
+                        { value: '', label: 'All' },
+                        { value: '75', label: '75%+ Strong' },
+                        { value: '50', label: '50%+ Good' }
+                      ].map(s => (
+                        <button key={s.value} type="button"
+                          className={`filter-chip ${filterMinScore === s.value ? 'active' : ''}`}
+                          onClick={() => setFilterMinScore(s.value)}>
+                          {s.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Single-select: Posted Within */}
+                  <div>
+                    <label className="label" style={{ fontSize: '11px' }}>Posted Within (Single-select)</label>
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                      {[
+                        { value: '', label: 'Last 3 Days (All)' },
+                        { value: '1', label: 'Last 24 Hours' }
+                      ].map(p => (
+                        <button key={p.value} type="button"
+                          className={`filter-chip ${filterPostedWithin === p.value ? 'active' : ''}`}
+                          onClick={() => setFilterPostedWithin(p.value)}>
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Toggle: Salary Disclosed */}
+                  <div>
+                    <label className="label" style={{ fontSize: '11px' }}>Compensation</label>
+                    <button type="button"
+                      className={`filter-chip ${filterHasSalary ? 'active' : ''}`}
+                      onClick={() => setFilterHasSalary(!filterHasSalary)}>
+                      Salary Disclosed Only
+                    </button>
+                  </div>
+
+                  {/* Single-select: Sort By */}
+                  <div>
+                    <label className="label" style={{ fontSize: '11px' }}>Sort By</label>
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                      {[
+                        { value: 'deadline_match', label: 'Deadline & Match' },
+                        { value: 'match_score', label: 'Highest Match' },
+                        { value: 'newest', label: 'Newest' }
+                      ].map(sb => (
+                        <button key={sb.value} type="button"
+                          className={`filter-chip ${sortBy === sb.value ? 'active' : ''}`}
+                          onClick={() => setSortBy(sb.value)}>
+                          {sb.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 </div>
               </div>
             )}
@@ -412,7 +589,7 @@ export default function Dashboard() {
             <Briefcase size={64} color="#cbd5e1" style={{ margin: '0 auto 16px' }} />
             <h3 className="heading-3" style={{ marginBottom: '8px' }}>No opportunities yet</h3>
             <p className="text-2" style={{ color: '#94a3b8', maxWidth: '400px', margin: '0 auto' }}>
-              Complete your onboarding, add API keys, and search to discover jobs and internships.
+              Select one or more role chips above and click Search to discover matching jobs and internships.
             </p>
           </div>
         ) : (
@@ -443,7 +620,7 @@ export default function Dashboard() {
                   {job.description || 'No description available'}
                 </p>
 
-                <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', marginBottom: '16px' }}>
+                <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', marginBottom: '12px' }}>
                   {job.location && (
                     <span className="badge badge-outline">
                       <MapPin size={12} style={{ marginRight: '4px' }} /> {job.location}
@@ -466,6 +643,16 @@ export default function Dashboard() {
                   )}
                 </div>
 
+                <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap', fontSize: '12px', color: '#64748b', marginBottom: '12px' }}>
+                  <span>
+                    <Clock size={12} style={{ verticalAlign: 'middle', marginRight: '4px' }} />
+                    Opened: {job.posted_date ? new Date(job.posted_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : new Date(job.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
+                  </span>
+                  <span style={{ color: job.closing_date ? '#dc2626' : '#64748b', fontWeight: job.closing_date ? 600 : 400 }}>
+                    Closes: {job.closing_date ? new Date(job.closing_date).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : 'Open until filled'}
+                  </span>
+                </div>
+
                 {job.match_reason && (
                   <p style={{ fontSize: '12px', color: '#92400e', background: 'rgba(245, 158, 11, 0.08)',
                     padding: '8px 12px', borderRadius: '8px', marginBottom: '16px' }}>
@@ -474,19 +661,33 @@ export default function Dashboard() {
                 )}
 
                 <div style={{ display: 'flex', gap: '8px' }}>
-                  <a href={job.apply_url} target="_blank" rel="noreferrer"
-                    className="btn btn-primary btn-sm" style={{ flex: 1 }}>
+                  <a
+                    href={job.apply_url?.startsWith('http') ? job.apply_url : `https://${job.apply_url}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      const url = job.apply_url?.startsWith('http') ? job.apply_url : `https://${job.apply_url}`;
+                      const win = window.open(url, '_blank', 'noopener,noreferrer');
+                      if (!win || win.closed || typeof win.closed === 'undefined') {
+                        window.location.assign(url);
+                      }
+                    }}
+                    className="btn btn-primary btn-sm"
+                    style={{ flex: 1 }}
+                  >
                     <ExternalLink size={14} /> Apply
                   </a>
                   <button className="btn btn-secondary btn-sm"
+                    title={job.is_watchlisted ? 'Remove from Watchlist' : 'Save to Watchlist'}
                     onClick={() => toggleWatchlist(job.id)}>
                     <Heart size={16} fill={job.is_watchlisted ? '#ef4444' : 'none'} color={job.is_watchlisted ? '#ef4444' : '#475569'} />
                   </button>
-                  {job.is_new && (
-                    <button className="btn btn-ghost btn-sm" onClick={() => markSeen(job.id)}>
-                      <Eye size={16} />
-                    </button>
-                  )}
+                  <button className="btn btn-secondary btn-sm"
+                    title="View full description & ask AI"
+                    onClick={() => navigate(`/jobs/${job.id}`)}>
+                    <Eye size={16} /> View
+                  </button>
                 </div>
               </div>
             ))}

@@ -1,0 +1,18 @@
+name: Daily Job Search
+
+on:
+  schedule:
+    # 12:15 AM IST = 18:45 UTC daily (between 12:00 AM and 1:00 AM IST)
+    - cron: '45 18 * * *'
+  workflow_dispatch:
+
+jobs:
+  daily-search:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger FIND Daily Search
+        run: |
+          curl --fail -X POST "${{ secrets.FIND_BACKEND_URL }}/api/daily-search" \
+            -H "Content-Type: application/json" \
+            -H "x-user-id: ${{ secrets.FIND_USER_ID }}" \
+            -H "x-cron-secret: ${{ secrets.FIND_CRON_SECRET }}"
